@@ -47,11 +47,13 @@ The script prints source/destination row counts and sample records for parity ch
 railway up
 ```
 
-Set the service start command to:
+This repo includes a `Procfile` with:
 
 ```text
-python tracker.py
+web: python tracker.py
 ```
+
+If needed, you can still override the start command in Railway service settings.
 
 ## 6. Verify
 
