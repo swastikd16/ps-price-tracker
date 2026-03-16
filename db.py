@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import Float, Integer, Text, create_engine, select
+from sqlalchemy import Float, Integer, Text, create_engine, select, text
 from sqlalchemy.orm import Mapped, Session, declarative_base, mapped_column, sessionmaker
 
 from config import DATABASE_URL
@@ -52,18 +52,67 @@ def get_session() -> Session:
     return _session()
 
 
-def add_game(url: str, title: str) -> None:
-    with _session() as session:
-        session.add(Game(url=url, title=title, tracking=1))
+def _next_available_id(session: Session) -> int:
+    ids = session.execute(select(Game.id).order_by(Game.id)).scalars().all()
+    candidate = 1
+    for game_id in ids:
+        if game_id == candidate:
+            candidate += 1
+        elif game_id > candidate:
+            break
+    return candidate
+
+
+def _sync_postgres_sequence(session: Session) -> None:
+    if session.bind and session.bind.dialect.name == "postgresql":
+        session.execute(
+            text(
+                """
+                SELECT setval(
+                    pg_get_serial_sequence('games', 'id'),
+                    COALESCE((SELECT MAX(id) FROM games), 1),
+                    true
+                )
+                """
+            )
+        )
         session.commit()
 
 
-def remove_game(game_id: int) -> None:
+def add_game(url: str, title: str) -> int:
+    with _session() as session:
+        next_id = _next_available_id(session)
+        session.add(Game(id=next_id, url=url, title=title, tracking=1))
+        session.commit()
+        _sync_postgres_sequence(session)
+        return next_id
+
+
+def remove_game(game_id: int) -> tuple[int, str] | None:
     with _session() as session:
         game = session.get(Game, game_id)
-        if game:
-            session.delete(game)
-            session.commit()
+        if not game:
+            return None
+        removed = (game.id, game.title)
+        session.delete(game)
+        session.commit()
+        return removed
+
+
+def get_game(game_id: int) -> tuple[int, str, str, int, float | None, float | None, float | None] | None:
+    with _session() as session:
+        row = session.get(Game, game_id)
+        if not row:
+            return None
+        return (
+            row.id,
+            row.url,
+            row.title,
+            row.tracking,
+            row.alert_price,
+            row.alert_percent,
+            row.last_price,
+        )
 
 
 def get_games() -> list[tuple[int, str, str, int, float | None, float | None, float | None]]:

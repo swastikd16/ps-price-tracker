@@ -1,11 +1,11 @@
 import asyncio
 import logging
 
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
 from config import BOT_TOKEN, CHECK_INTERVAL_HOURS, validate_runtime_config
-from db import add_game, get_games, init_db, remove_game, update_game
+from db import add_game, get_game, get_games, init_db, remove_game, update_game
 from notifier import send_message
 from scraper import fetch_price, fetch_title
 
@@ -14,27 +14,89 @@ logger = logging.getLogger(__name__)
 
 def usage(syntax, example):
     return (
-        "Incorrect usage\n\n"
+        "❌ Incorrect usage\n\n"
         f"Usage:\n{syntax}\n\n"
         f"Example:\n{example}"
     )
 
 
+def format_rupees(price: float | None) -> str:
+    if price is None:
+        return "Unavailable"
+    if float(price).is_integer():
+        return f"Rs {int(price)}"
+    return f"Rs {price:.2f}"
+
+
+def resolve_price_for_display(game_row):
+    game_id, url, title, _tracking, _alert_price, _alert_percent, last_price = game_row
+
+    if last_price is not None:
+        return last_price
+
+    try:
+        current_price = fetch_price(url)
+        if current_price is not None:
+            update_game(game_id, last_price=current_price)
+        return current_price
+    except Exception:
+        logger.exception(
+            "Failed live price resolution for game_id=%s title=%s",
+            game_id,
+            title,
+        )
+        return None
+
+
+def render_list_line(game_row, resolved_price):
+    game_id, _url, title, tracking, _alert_price, _alert_percent, _last_price = game_row
+    status = "ON" if tracking else "OFF"
+    status_emoji = "🟢" if tracking else "⚪"
+
+    return (
+        f"🆔 Game ID: {game_id}\n"
+        f"🎮 Title: {title}\n"
+        f"💰 Price: {format_rupees(resolved_price)}\n"
+        f"{status_emoji} Tracking: {status}"
+    )
+
+
+def parse_comma_separated_ids(raw_value: str):
+    tokens = [token.strip() for token in raw_value.split(",") if token.strip()]
+    ids = []
+    invalid_tokens = []
+    seen = set()
+
+    for token in tokens:
+        try:
+            game_id = int(token)
+            if game_id <= 0:
+                invalid_tokens.append(token)
+                continue
+            if game_id not in seen:
+                seen.add(game_id)
+                ids.append(game_id)
+        except ValueError:
+            invalid_tokens.append(token)
+
+    return ids, invalid_tokens
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "PlayStation Price Tracker\n\n"
-        "Type /help to see all commands."
+        "🎮 PlayStation Price Tracker\n\n"
+        "Use /help to see all commands."
     )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "Help - Commands\n\n"
+        "🆘 Commands\n\n"
         "/add <url>\n"
         "Add a PlayStation Store game\n"
         "Example: /add https://store.playstation.com/...\n\n"
         "/list\n"
-        "List all tracked games with IDs\n\n"
+        "List all tracked games with IDs and current tracked prices\n\n"
         "/remove <id>\n"
         "Remove a game\n"
         "Example: /remove 1\n\n"
@@ -51,7 +113,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Disable tracking for a game\n"
         "Example: /disable 1\n\n"
         "/status\n"
-        "Show number of tracked games"
+        "Show total tracked games and each game's tracked price\n\n"
+        "/getPrice <id[,id2,...]>\n"
+        "Fetch live price for one or more game IDs\n"
+        "Example: /getPrice 1,2,5"
     )
 
 
@@ -60,8 +125,10 @@ async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raw = context.args[0]
         url = raw.strip().lstrip("<").rstrip(">")
         title = fetch_title(url)
-        add_game(url, title)
-        await update.effective_message.reply_text(f"Added:\n{title}")
+        game_id = add_game(url, title)
+        await update.effective_message.reply_text(
+            f"✅ Added game\n🆔 Game ID: {game_id}\n🎮 {title}"
+        )
     except IndexError:
         await update.effective_message.reply_text(
             usage(
@@ -72,7 +139,7 @@ async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         logger.exception("Failed to add game from URL.")
         await update.effective_message.reply_text(
-            "Could not add this game right now. Verify the URL and try again."
+            "⚠️ Could not add this game right now. Verify the URL and try again."
         )
 
 
@@ -80,94 +147,190 @@ async def list_games(update: Update, context: ContextTypes.DEFAULT_TYPE):
     games = get_games()
 
     if not games:
-        await update.effective_message.reply_text("No games tracked.")
+        await update.effective_message.reply_text("📭 No games tracked.")
         return
 
-    msg = "Tracked Games\n\n"
+    blocks = ["📋 Tracked Games"]
+    for game_row in games:
+        resolved_price = resolve_price_for_display(game_row)
+        blocks.append(render_list_line(game_row, resolved_price))
 
-    for g in games:
-        game_id, _url, title, tracking, _ap, _aper, lp = g
-        status = "ON" if tracking else "OFF"
-        price = f"Rs {lp}" if lp is not None else "-"
-
-        msg += (
-            f"Game ID: {game_id}\n"
-            f"Title: {title}\n"
-            f"Price: {price}\n"
-            f"Tracking: {status}\n\n"
-        )
-
-    await update.effective_message.reply_text(msg)
+    await update.effective_message.reply_text("\n\n".join(blocks))
 
 
 async def remove(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         game_id = int(context.args[0])
-        remove_game(game_id)
-        await update.effective_message.reply_text(f"Removed game ID {game_id}")
     except (IndexError, ValueError):
         await update.effective_message.reply_text(
             usage("/remove <game_id>", "/remove 1")
         )
+        return
+
+    removed = remove_game(game_id)
+    if not removed:
+        await update.effective_message.reply_text(f"⚠️ Game ID {game_id} not found.")
+        return
+
+    removed_id, removed_title = removed
+    await update.effective_message.reply_text(
+        f"🗑️ Removed game ID {removed_id} - {removed_title}"
+    )
 
 
 async def set_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         game_id = int(context.args[0])
         price = float(context.args[1])
-        update_game(game_id, alert_price=price)
-        await update.effective_message.reply_text(
-            f"Price alert set for game ID {game_id} below Rs {price}"
-        )
     except (IndexError, ValueError):
         await update.effective_message.reply_text(
             usage("/set_price <game_id> <price>", "/set_price 1 4999")
         )
+        return
+
+    game = get_game(game_id)
+    if not game:
+        await update.effective_message.reply_text(f"⚠️ Game ID {game_id} not found.")
+        return
+
+    update_game(game_id, alert_price=price)
+    await update.effective_message.reply_text(
+        f"🔔 Price alert set for game ID {game_id} below {format_rupees(price)}"
+    )
 
 
 async def set_percent(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         game_id = int(context.args[0])
         percent = float(context.args[1])
-        update_game(game_id, alert_percent=percent)
-        await update.effective_message.reply_text(
-            f"Percent alert set for game ID {game_id} at {percent}%"
-        )
     except (IndexError, ValueError):
         await update.effective_message.reply_text(
             usage("/set_percent <game_id> <percent>", "/set_percent 1 20")
         )
+        return
+
+    game = get_game(game_id)
+    if not game:
+        await update.effective_message.reply_text(f"⚠️ Game ID {game_id} not found.")
+        return
+
+    update_game(game_id, alert_percent=percent)
+    await update.effective_message.reply_text(
+        f"📉 Percent alert set for game ID {game_id} at {percent}%"
+    )
 
 
 async def enable(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         game_id = int(context.args[0])
-        update_game(game_id, tracking=1)
-        await update.effective_message.reply_text(
-            f"Tracking enabled for game ID {game_id}"
-        )
     except (IndexError, ValueError):
         await update.effective_message.reply_text(
             usage("/enable <game_id>", "/enable 1")
         )
+        return
+
+    game = get_game(game_id)
+    if not game:
+        await update.effective_message.reply_text(f"⚠️ Game ID {game_id} not found.")
+        return
+
+    update_game(game_id, tracking=1)
+    await update.effective_message.reply_text(
+        f"▶️ Tracking enabled for game ID {game_id}"
+    )
 
 
 async def disable(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         game_id = int(context.args[0])
-        update_game(game_id, tracking=0)
-        await update.effective_message.reply_text(
-            f"Tracking disabled for game ID {game_id}"
-        )
     except (IndexError, ValueError):
         await update.effective_message.reply_text(
             usage("/disable <game_id>", "/disable 1")
         )
+        return
+
+    game = get_game(game_id)
+    if not game:
+        await update.effective_message.reply_text(f"⚠️ Game ID {game_id} not found.")
+        return
+
+    update_game(game_id, tracking=0)
+    await update.effective_message.reply_text(
+        f"⏸️ Tracking disabled for game ID {game_id}"
+    )
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     games = get_games()
-    await update.effective_message.reply_text(f"Tracking {len(games)} game(s).")
+    if not games:
+        await update.effective_message.reply_text("📊 Tracking 0 game(s).")
+        return
+
+    lines = [f"📊 Tracking {len(games)} game(s).", ""]
+    for game_row in games:
+        game_id, _url, title, _tracking, _ap, _aper, _lp = game_row
+        resolved_price = resolve_price_for_display(game_row)
+        lines.append(
+            f"🎮 {title}\n🆔 ID {game_id}\n💰 Tracked Price: {format_rupees(resolved_price)}"
+        )
+        lines.append("")
+
+    await update.effective_message.reply_text("\n".join(lines).strip())
+
+
+async def get_price_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.effective_message.reply_text(
+            usage("/getPrice <id[,id2,...]>", "/getPrice 1,2,5")
+        )
+        return
+
+    raw_ids = " ".join(context.args)
+    parsed_ids, invalid_tokens = parse_comma_separated_ids(raw_ids)
+    if not parsed_ids and invalid_tokens:
+        await update.effective_message.reply_text(
+            f"⚠️ Invalid IDs: {', '.join(invalid_tokens)}"
+        )
+        return
+
+    result_lines = []
+    missing_ids = []
+    unavailable = []
+
+    for game_id in parsed_ids:
+        game_row = get_game(game_id)
+        if not game_row:
+            missing_ids.append(str(game_id))
+            continue
+
+        _, url, title, _tracking, _ap, _aper, _lp = game_row
+        try:
+            live_price = fetch_price(url)
+            if live_price is None:
+                unavailable.append(f"{game_id} ({title})")
+                continue
+            update_game(game_id, last_price=live_price)
+            result_lines.append(
+                f"🆔 {game_id} - 🎮 {title}\n💰 {format_rupees(live_price)}"
+            )
+        except Exception:
+            logger.exception("Live price fetch failed for game_id=%s title=%s", game_id, title)
+            unavailable.append(f"{game_id} ({title})")
+
+    sections = []
+    if result_lines:
+        sections.append("💵 Live Prices\n\n" + "\n\n".join(result_lines))
+    if missing_ids:
+        sections.append(f"⚠️ Not found IDs: {', '.join(missing_ids)}")
+    if invalid_tokens:
+        sections.append(f"⚠️ Invalid IDs: {', '.join(invalid_tokens)}")
+    if unavailable:
+        sections.append(f"⚠️ Price unavailable: {', '.join(unavailable)}")
+
+    if not sections:
+        sections.append("⚠️ No valid game IDs were provided.")
+
+    await update.effective_message.reply_text("\n\n".join(sections))
 
 
 async def price_worker(_app):
@@ -204,7 +367,7 @@ async def price_worker(_app):
 
                 if should_send_price_alert:
                     send_message(
-                        f"Price alert: {title}\nCurrent: Rs {price}\nTarget: Rs {alert_price}"
+                        f"🔥 Price alert: {title}\n💰 Current: {format_rupees(price)}\n🎯 Target: {format_rupees(alert_price)}"
                     )
 
                 should_send_percent_alert = False
@@ -219,7 +382,7 @@ async def price_worker(_app):
 
                 if should_send_percent_alert:
                     send_message(
-                        f"Percent drop alert: {title}\nCurrent: Rs {price}\nDrop: {drop_percent:.1f}%"
+                        f"📉 Percent drop alert: {title}\n💰 Current: {format_rupees(price)}\n📊 Drop: {drop_percent:.1f}%"
                     )
 
                 update_game(game_id, last_price=price)
@@ -234,6 +397,25 @@ async def price_worker(_app):
 
 
 async def on_startup(app):
+    try:
+        await app.bot.set_my_commands(
+            [
+                BotCommand("start", "Start the bot"),
+                BotCommand("help", "Show all commands"),
+                BotCommand("add", "Add a PlayStation game URL"),
+                BotCommand("list", "List tracked games"),
+                BotCommand("remove", "Remove a game by ID"),
+                BotCommand("set_price", "Set price alert for a game"),
+                BotCommand("set_percent", "Set percentage drop alert"),
+                BotCommand("enable", "Enable tracking for a game"),
+                BotCommand("disable", "Disable tracking for a game"),
+                BotCommand("status", "Show tracked game status"),
+                BotCommand("getprice", "Fetch live price for one or more IDs"),
+            ]
+        )
+    except Exception:
+        logger.exception("Failed to register Telegram bot commands.")
+
     app.create_task(price_worker(app))
 
 
@@ -251,6 +433,8 @@ def build_application():
     app.add_handler(CommandHandler("enable", enable))
     app.add_handler(CommandHandler("disable", disable))
     app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("getPrice", get_price_command))
+    app.add_handler(CommandHandler("getprice", get_price_command))
 
     return app
 

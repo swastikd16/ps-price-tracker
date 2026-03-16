@@ -105,6 +105,7 @@ python tracker.py
 - `/enable <id>`
 - `/disable <id>`
 - `/status`
+- `/getPrice <id[,id2,...]>`
 
 ## Railway Deployment (Production)
 
