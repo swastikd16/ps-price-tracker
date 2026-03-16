@@ -400,17 +400,17 @@ async def on_startup(app):
     try:
         await app.bot.set_my_commands(
             [
-                BotCommand("start", "Start the bot"),
-                BotCommand("help", "Show all commands"),
-                BotCommand("add", "Add a PlayStation game URL"),
-                BotCommand("list", "List tracked games"),
-                BotCommand("remove", "Remove a game by ID"),
-                BotCommand("set_price", "Set price alert for a game"),
-                BotCommand("set_percent", "Set percentage drop alert"),
-                BotCommand("enable", "Enable tracking for a game"),
-                BotCommand("disable", "Disable tracking for a game"),
-                BotCommand("status", "Show tracked game status"),
-                BotCommand("getprice", "Fetch live price for one or more IDs"),
+                BotCommand("start", "🚀 Start the bot and get instructions"),
+                BotCommand("help", "📖 Show help and command usage"),
+                BotCommand("add", "➕ Add a PlayStation Store game URL to track"),
+                BotCommand("list", "📋 Show all tracked games"),
+                BotCommand("remove", "❌ Remove a tracked game by ID"),
+                BotCommand("set_price", "💰 Set a target price alert for a game"),
+                BotCommand("set_percent", "📉 Set a percentage drop alert"),
+                BotCommand("enable", "▶️ Enable tracking for a game"),
+                BotCommand("disable", "⏸ Disable tracking for a game"),
+                BotCommand("status", "📊 Show bot and tracking status"),
+                BotCommand("getprice", "🔍 Get latest price for tracked games"),
             ]
         )
     except Exception:
