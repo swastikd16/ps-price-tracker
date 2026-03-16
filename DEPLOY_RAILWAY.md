@@ -9,6 +9,10 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+Python runtime note:
+- This project pins Python `3.12` via `.python-version` for Railway compatibility with `python-telegram-bot==20.7`.
+- If Railway still uses a different runtime, set `RAILPACK_PYTHON_VERSION=3.12` in service variables and redeploy.
+
 ## 2. Required environment variables
 
 - `BOT_TOKEN` (Telegram bot token)
